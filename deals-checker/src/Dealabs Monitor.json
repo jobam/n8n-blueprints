@@ -1,0 +1,601 @@
+{
+  "name": "Dealabs Monitor",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 60
+            }
+          ]
+        }
+      },
+      "id": "264fd8c1-99a7-42dd-9819-619caf7c1807",
+      "name": "Schedule Trigger",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        -3232,
+        -224
+      ],
+      "notesInFlow": false,
+      "notes": "Triggers every 30 minutes"
+    },
+    {
+      "parameters": {
+        "url": "https://www.dealabs.com/rss/tous",
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "text"
+            }
+          },
+          "timeout": 30000
+        }
+      },
+      "id": "12833467-7959-436a-a17d-fd3bcfcaf11f",
+      "name": "Fetch Dealabs RSS Feed",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -2160,
+        -352
+      ],
+      "notesInFlow": false,
+      "notes": "Fetch Dealabs RSS feed with all latest deals"
+    },
+    {
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "value": "YOUR_GOOGLE_SHEETS_DOCUMENT_ID",
+          "mode": "list",
+          "cachedResultName": "YOUR_SHEET_NAME",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/YOUR_GOOGLE_SHEETS_DOCUMENT_ID/edit"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "gid=0",
+          "mode": "list",
+          "cachedResultName": "Sheet1",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/YOUR_GOOGLE_SHEETS_DOCUMENT_ID/edit#gid=0"
+        },
+        "filtersUI": {
+          "values": [
+            {
+              "lookupColumn": "active",
+              "lookupValue": "true"
+            }
+          ]
+        },
+        "options": {
+          "returnAllMatches": "returnAllMatches"
+        }
+      },
+      "id": "77694c6e-1959-4a0a-96ef-5eaca2e4a235",
+      "name": "Load All Active Checks",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.4,
+      "position": [
+        -3040,
+        -16
+      ],
+      "notesInFlow": false,
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "YOUR_GOOGLE_SHEETS_CREDENTIAL_ID",
+          "name": "YOUR_GOOGLE_SHEETS_CREDENTIAL_NAME"
+        }
+      },
+      "notes": "Load all active product checks"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "id": "has-checks",
+              "leftValue": "={{ $input.all().length }}",
+              "rightValue": 0,
+              "operator": {
+                "type": "number",
+                "operation": "gt"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "7f412bea-80cb-4f85-b44b-0b62f73281a5",
+      "name": "Has Active Checks?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.1,
+      "position": [
+        -2592,
+        -128
+      ],
+      "notesInFlow": false,
+      "notes": "Check if there are any active checks"
+    },
+    {
+      "parameters": {
+        "mode": "combine",
+        "combinationMode": "multiplex",
+        "options": {}
+      },
+      "id": "17252a62-3673-42bf-a11e-27168762c494",
+      "name": "Merge HTML with Checks",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 2.1,
+      "position": [
+        -1984,
+        -128
+      ],
+      "notesInFlow": false,
+      "notes": "Combine HTML with each check row"
+    },
+    {
+      "parameters": {
+        "options": {}
+      },
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [
+        -2304,
+        -128
+      ],
+      "id": "5360e87f-962e-499e-bb30-a661f8e4884f",
+      "name": "Loop Over Items",
+      "retryOnFail": false
+    },
+    {
+      "parameters": {
+        "jsCode": "// Prepare data for AI Agent\n// Reference RSS feed directly from the node execution\nconst rssData = $node[\"Fetch Dealabs RSS Feed\"].json.data;\n\n// Get current check from Loop Over Items\nconst checkItem = $input.item.json;\n\nif (!checkItem.id || !checkItem.productName) {\n  throw new Error('Invalid check item: missing id or productName');\n}\n\nconsole.log('Processing check:', checkItem.productName, 'ID:', checkItem.id);\n\n// Return single item with check data and RSS feed\nreturn [{\n  checkId: checkItem.id,\n  chatId: checkItem.chatId,\n  productName: checkItem.productName,\n  keywords: checkItem.keywords,\n  lastCheck: checkItem.lastChecked || '',\n  data: rssData\n}];"
+      },
+      "id": "3f489fe7-7e98-4a7c-bbba-84587965fd95",
+      "name": "Prepare Analysis Data",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -1808,
+        -128
+      ],
+      "notesInFlow": false,
+      "notes": "Prepare each check with RSS deals for parallel processing"
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "=You are analyzing deals from Dealabs RSS feed. Your task is to:\n1. Review the list of deals provided from the RSS feed\n2. Look for any deals related to: {{ $json.productName }}\n3. Keywords to search for: {{ $json.keywords }}\n4. Match deals based on product name and keywords in the title, description, or category\n5. If you find a relevant deal, respond with JSON in this exact format:\n{\n  \"found\": true,\n  \"title\": \"Deal title\",\n  \"price\": \"Price\",\n  \"merchant\": \"Merchant name\",\n  \"url\": \"Deal URL\",\n  \"description\": \"Brief description\",\n  \"category\": \"Category\"\n}\n\n6. If NO relevant deal is found, respond with:\n{\n  \"found\": false\n}\n\nDeals to analyze:\n{{ $json.data }}\n\nRespond ONLY with valid JSON, no other text.",
+        "hasOutputParser": true,
+        "options": {}
+      },
+      "id": "4a6a2b18-535d-4474-9134-1c282d5a2ba1",
+      "name": "AI Agent",
+      "type": "@n8n/n8n-nodes-langchain.agent",
+      "typeVersion": 1.6,
+      "position": [
+        -1632,
+        48
+      ],
+      "notesInFlow": false,
+      "notes": "Uses OpenAI to match deals from RSS feed"
+    },
+    {
+      "parameters": {
+        "model": {
+          "__rl": true,
+          "value": "gpt-5-nano",
+          "mode": "list",
+          "cachedResultName": "gpt-5-nano"
+        },
+        "options": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.lmChatOpenAi",
+      "typeVersion": 1.2,
+      "position": [
+        -1632,
+        272
+      ],
+      "id": "a2fcad8b-7109-4806-9b67-bafd7a4427af",
+      "name": "OpenAI Chat Model",
+      "credentials": {
+        "openAiApi": {
+          "id": "YOUR_OPENAI_CREDENTIAL_ID",
+          "name": "YOUR_OPENAI_CREDENTIAL_NAME"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Parse the LLM response and preserve ALL check metadata\nconst item = $input.first().json;\nconst llmResponse = item.response || item.text || item.output;\n\nlet result;\ntry {\n  result = JSON.parse(llmResponse);\n} catch (e) {\n  const jsonMatch = llmResponse.match(/\\{[\\s\\S]*\\}/);\n  if (jsonMatch) {\n    result = JSON.parse(jsonMatch[0]);\n  } else {\n    result = { found: false };\n  }\n}\n\n// Clean up description - remove HTML tags and CDATA\nif (result.description) {\n  result.description = result.description\n    .replace(/<\\!\\[CDATA\\[/g, '')\n    .replace(/\\]\\]>/g, '')\n    .replace(/<[^>]*>/g, '')\n    .replace(/&nbsp;/g, ' ')\n    .trim()\n    .substring(0, 300); // Limit to 300 chars\n}\n\n// Preserve ALL original check data\nreturn {\n  ...result,\n  id: item.checkId || item.id,\n  checkId: item.checkId || item.id,\n  chatId: item.chatId,\n  productName: item.productName,\n  keywords: item.keywords\n};"
+      },
+      "id": "242375a5-1f51-431f-a8d1-4b5c334176bb",
+      "name": "Parse LLM Response",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -1360,
+        48
+      ],
+      "notesInFlow": false,
+      "notes": "Parse JSON response from LLM and clean description"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "id": "deal-found",
+              "leftValue": "={{ $json.found }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "a41eaf70-fd7b-4588-aebe-a787f55d2bf7",
+      "name": "Deal Found?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.1,
+      "position": [
+        -1168,
+        -96
+      ],
+      "notesInFlow": false,
+      "executeOnce": false,
+      "notes": "Check if a deal was found"
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $('Prepare Analysis Data').item.json.chatId }}",
+        "text": "=🎯 *{{ $('Prepare Analysis Data').item.json.productName }} Deal Found!* 🎯\n\n*Title:* {{ $json.title }}\n*Price:* {{ $json.price || 'Not specified' }}\n*Merchant:* {{ $json.merchant || 'N/A' }}\n*Category:* {{ $json.category || 'N/A' }}\n\n*Description:*\n{{ $json.description }}\n\n🔗 [View Deal]({{ $json.url }})",
+        "additionalFields": {
+          "parse_mode": "Markdown"
+        }
+      },
+      "id": "20832bca-0023-48b8-ba86-d76d1778fc07",
+      "name": "Send Telegram Notification",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        -640,
+        -336
+      ],
+      "notesInFlow": false,
+      "credentials": {
+        "telegramApi": {
+          "id": "YOUR_TELEGRAM_CREDENTIAL_ID",
+          "name": "YOUR_TELEGRAM_CREDENTIAL_NAME"
+        }
+      },
+      "notes": "Send notification to user"
+    },
+    {
+      "parameters": {
+        "operation": "update",
+        "documentId": {
+          "__rl": true,
+          "value": "YOUR_GOOGLE_SHEETS_DOCUMENT_ID",
+          "mode": "list",
+          "cachedResultName": "YOUR_SHEET_NAME",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/YOUR_GOOGLE_SHEETS_DOCUMENT_ID/edit"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "gid=0",
+          "mode": "list",
+          "cachedResultName": "Sheet1",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/YOUR_GOOGLE_SHEETS_DOCUMENT_ID/edit#gid=0"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "id": "={{ $('Loop Over Items').item.json.id }}",
+            "lastChecked": "={{ $now.toISO() }}"
+          },
+          "matchingColumns": [
+            "id"
+          ],
+          "schema": [
+            {
+              "id": "active",
+              "displayName": "active",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": true
+            },
+            {
+              "id": "chatId",
+              "displayName": "chatId",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": true
+            },
+            {
+              "id": "productName",
+              "displayName": "productName",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": true
+            },
+            {
+              "id": "createdAt",
+              "displayName": "createdAt",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": true
+            },
+            {
+              "id": "lastChecked",
+              "displayName": "lastChecked",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "error",
+              "displayName": "error",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": true
+            },
+            {
+              "id": "id",
+              "displayName": "id",
+              "required": false,
+              "defaultMatch": true,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "keywords",
+              "displayName": "keywords",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": true
+            },
+            {
+              "id": "row_number",
+              "displayName": "row_number",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "number",
+              "canBeUsedToMatch": true,
+              "readOnly": true,
+              "removed": true
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {}
+      },
+      "id": "b3a2f30a-0f3b-4b15-867d-7c9be02df080",
+      "name": "Update Last Checked",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.4,
+      "position": [
+        -640,
+        -128
+      ],
+      "notesInFlow": false,
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "YOUR_GOOGLE_SHEETS_CREDENTIAL_ID",
+          "name": "YOUR_GOOGLE_SHEETS_CREDENTIAL_NAME"
+        }
+      },
+      "notes": "Update timestamp in sheet"
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Schedule Trigger": {
+      "main": [
+        [
+          {
+            "node": "Load All Active Checks",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Load All Active Checks": {
+      "main": [
+        [
+          {
+            "node": "Has Active Checks?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Has Active Checks?": {
+      "main": [
+        [
+          {
+            "node": "Loop Over Items",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Loop Over Items": {
+      "main": [
+        [],
+        [
+          {
+            "node": "Fetch Dealabs RSS Feed",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Merge HTML with Checks",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Prepare Analysis Data": {
+      "main": [
+        [
+          {
+            "node": "AI Agent",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AI Agent": {
+      "main": [
+        [
+          {
+            "node": "Parse LLM Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "OpenAI Chat Model": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "AI Agent",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse LLM Response": {
+      "main": [
+        [
+          {
+            "node": "Deal Found?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Deal Found?": {
+      "main": [
+        [
+          {
+            "node": "Send Telegram Notification",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Update Last Checked",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Telegram Notification": {
+      "main": [
+        [
+          {
+            "node": "Update Last Checked",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Update Last Checked": {
+      "main": [
+        [
+          {
+            "node": "Loop Over Items",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Dealabs RSS Feed": {
+      "main": [
+        [
+          {
+            "node": "Merge HTML with Checks",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Merge HTML with Checks": {
+      "main": [
+        [
+          {
+            "node": "Prepare Analysis Data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "tags": []
+}
