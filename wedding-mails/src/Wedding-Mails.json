@@ -1,0 +1,506 @@
+{
+  "name": "Wedding-Mails",
+  "nodes": [
+    {
+      "parameters": {
+        "pollTimes": {
+          "item": [
+            {
+              "mode": "everyMinute"
+            }
+          ]
+        },
+        "simple": false,
+        "filters": {
+          "readStatus": "unread"
+        },
+        "options": {}
+      },
+      "id": "436baacd-d68b-4ade-9211-2e699fc9026d",
+      "name": "Gmail Trigger",
+      "type": "n8n-nodes-base.gmailTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        -4576,
+        -752
+      ],
+      "notesInFlow": true,
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "YOUR_GMAIL_CREDENTIAL_ID",
+          "name": "Gmail account"
+        }
+      },
+      "notes": "Polls Gmail for new unread emails"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Prepare email data for LLM analysis\nconst email = $input.first().json;\n\n// Extract body from various possible fields\nconst fullBody = email.body || email.textPlain || email.text || email.snippet || '';\n\n// Extract sender - handle both object and string formats\nlet fromAddress = 'Unknown';\nif (typeof email.from === 'string') {\n  fromAddress = email.from;\n} else if (email.from?.emailAddress) {\n  fromAddress = email.from.name ? `${email.from.name} <${email.from.emailAddress}>` : email.from.emailAddress;\n} else if (email.from?.email) {\n  fromAddress = email.from.name ? `${email.from.name} <${email.from.email}>` : email.from.email;\n} else if (email.from?.value?.[0]) {\n  const f = email.from.value[0];\n  fromAddress = f.name ? `${f.name} <${f.address}>` : f.address;\n}\n\nreturn [{\n  messageId: email.id,\n  threadId: email.threadId,\n  subject: email.subject || '(No subject)',\n  from: fromAddress,\n  body: email.snippet || fullBody,\n  fullBody: fullBody,\n  receivedAt: email.internalDate || new Date().toISOString()\n}];"
+      },
+      "id": "5e39e532-5b15-4747-a336-b9a9a3c55d62",
+      "name": "Prepare Email Data",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -4336,
+        -752
+      ],
+      "notesInFlow": true,
+      "notes": "Extract and format email data for analysis"
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "=You are an email classifier. Analyze the following email and determine:\n\n1. Is this email related to a wedding? Look for keywords like: wedding, marriage, bride, groom, ceremony, reception, invitation, RSVP, venue, catering, flowers, dress, suit, rings, honeymoon, bridal, nuptials, etc.\n\n2. What language is the email written in? Specifically check if it contains Bulgarian (Cyrillic) text.\n\n**Email Subject:** {{ $json.subject }}\n\n**Email Body:**\n{{ $json.fullBody }}\n\n**Respond ONLY with valid JSON in this exact format:**\n```json\n{\n  \"isWedding\": true or false,\n  \"language\": \"English\" or \"Bulgarian\" or \"French\" or other language name,\n  \"confidence\": 0.0 to 1.0,\n  \"reason\": \"Brief explanation of classification\"\n}\n```\n\nRespond with ONLY the JSON, no other text.",
+        "options": {}
+      },
+      "id": "2ae919b4-16b2-4ed2-9bbd-83c22169f227",
+      "name": "AI Agent - Analyze Email",
+      "type": "@n8n/n8n-nodes-langchain.agent",
+      "typeVersion": 1.6,
+      "position": [
+        -4096,
+        -752
+      ],
+      "notesInFlow": true,
+      "notes": "Uses OpenAI to classify email: wedding-related and language detection"
+    },
+    {
+      "parameters": {
+        "model": {
+          "__rl": true,
+          "value": "gpt-5-nano",
+          "mode": "list",
+          "cachedResultName": "gpt-5-nano"
+        },
+        "options": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.lmChatOpenAi",
+      "typeVersion": 1.2,
+      "position": [
+        -4096,
+        -528
+      ],
+      "id": "0222e498-6c0e-460e-a244-fc06be1afd5d",
+      "name": "OpenAI Chat Model",
+      "credentials": {
+        "openAiApi": {
+          "id": "YOUR_OPENAI_CREDENTIAL_ID",
+          "name": "OpenAI account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Parse the LLM response and preserve email metadata\nconst item = $input.first().json;\nconst preparedData = $('Prepare Email Data').first().json;\n\n// AI Agent outputs to 'output' field\nconst llmResponse = item.output || item.response || item.text || '';\n\nlet result;\ntry {\n  // Try to parse as JSON directly\n  result = JSON.parse(llmResponse);\n} catch (e) {\n  // Try to extract JSON from markdown code blocks or raw response\n  const jsonMatch = llmResponse.match(/```json?\\s*([\\s\\S]*?)```/) || llmResponse.match(/(\\{[\\s\\S]*\\})/);\n  if (jsonMatch) {\n    try {\n      result = JSON.parse(jsonMatch[1] || jsonMatch[0]);\n    } catch (e2) {\n      result = { isWedding: false, language: 'Unknown', confidence: 0, reason: 'Failed to parse: ' + e2.message };\n    }\n  } else {\n    result = { isWedding: false, language: 'Unknown', confidence: 0, reason: 'No JSON found in response' };\n  }\n}\n\n// Ensure boolean values (handle string 'true'/'false')\nconst isWedding = result.isWedding === true || result.isWedding === 'true';\n\n// Check for Bulgarian: AI detection OR Cyrillic characters in body\nconst languageLower = (result.language || '').toLowerCase();\nconst hasCyrillic = /[\\u0400-\\u04FF]/.test(preparedData.fullBody);\nconst isBulgarian = languageLower.includes('bulgarian') || languageLower.includes('cyrillic') || hasCyrillic;\n\n// Combine with original email data\nreturn {\n  ...preparedData,\n  isWedding: isWedding,\n  language: result.language || 'Unknown',\n  confidence: result.confidence || 0,\n  reason: result.reason || '',\n  isBulgarian: isBulgarian,\n  hasCyrillic: hasCyrillic,\n  rawLLMResponse: llmResponse\n};"
+      },
+      "id": "53381b6c-3d84-4ae7-950c-b9c3f9f33cd9",
+      "name": "Parse LLM Response",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -3808,
+        -752
+      ],
+      "notesInFlow": true,
+      "notes": "Parse JSON response and combine with email metadata"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "id": "is-wedding",
+              "leftValue": "={{ $json.isWedding }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "2ada7457-0caa-4e32-9f38-f24014057725",
+      "name": "Is Wedding?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.1,
+      "position": [
+        -3616,
+        -848
+      ],
+      "notesInFlow": true,
+      "notes": "Check if email is wedding-related"
+    },
+    {
+      "parameters": {
+        "operation": "addLabels",
+        "messageId": "={{ $('Parse LLM Response').first().json.messageId }}",
+        "labelIds": [
+          "YOUR_WEDDING_LABEL_ID"
+        ]
+      },
+      "id": "1406cdb5-d1ff-46fd-80da-a5e96737fa47",
+      "name": "Add Wedding Label",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        -3376,
+        -1072
+      ],
+      "notesInFlow": true,
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "YOUR_GMAIL_CREDENTIAL_ID",
+          "name": "Gmail account"
+        }
+      },
+      "notes": "Add 'Wedding' label to the email"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "id": "is-bulgarian",
+              "leftValue": "={{ $json.isBulgarian }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "c091abcd-2179-40ec-b52d-b08bee749bbb",
+      "name": "Is Bulgarian?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.1,
+      "position": [
+        -3616,
+        -656
+      ],
+      "notesInFlow": true,
+      "notes": "Check if email is in Bulgarian language"
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "=You are a professional translator. Translate the following Bulgarian text to French. Preserve the original formatting, tone, and meaning as closely as possible.\n\n**Text to translate:**\n{{ $('Parse LLM Response').first().json.fullBody }}\n\n**Respond with ONLY the French translation, no explanations or additional text.**",
+        "options": {}
+      },
+      "id": "8a89e239-3799-401e-b718-4f0107235fa8",
+      "name": "OpenAI Translate to French",
+      "type": "@n8n/n8n-nodes-langchain.agent",
+      "typeVersion": 1.6,
+      "position": [
+        -3376,
+        -672
+      ],
+      "notesInFlow": true,
+      "retryOnFail": true,
+      "notes": "Translate Bulgarian email body to French using OpenAI"
+    },
+    {
+      "parameters": {
+        "model": {
+          "__rl": true,
+          "value": "gpt-5-nano",
+          "mode": "list",
+          "cachedResultName": "gpt-5-nano"
+        },
+        "options": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.lmChatOpenAi",
+      "typeVersion": 1.2,
+      "position": [
+        -3376,
+        -448
+      ],
+      "id": "44c78b9e-d520-4f88-a9b1-cebc4a28898b",
+      "name": "OpenAI Chat Model (Translation)",
+      "credentials": {
+        "openAiApi": {
+          "id": "YOUR_OPENAI_CREDENTIAL_ID",
+          "name": "OpenAI account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "sendTo": "your-email@gmail.com",
+        "subject": "=Tr: {{ $('Parse LLM Response').first().json.subject }}",
+        "message": "=<div style=\"font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; max-width: 700px; margin: 0 auto;\">\n  <div style=\"background: linear-gradient(135deg, #667eea 0%, #764ba2 100%); padding: 20px; border-radius: 12px 12px 0 0;\">\n    <h2 style=\"margin: 0; color: white; font-size: 18px;\">📨 Traduction automatique</h2>\n  </div>\n  \n  <div style=\"background: #f8f9fa; padding: 16px 20px; border-left: 1px solid #e9ecef; border-right: 1px solid #e9ecef;\">\n    <table style=\"width: 100%; font-size: 14px; color: #495057;\">\n      <tr><td style=\"padding: 4px 0; width: 120px;\"><strong>De:</strong></td><td>{{ $('Parse LLM Response').first().json.from }}</td></tr>\n      <tr><td style=\"padding: 4px 0;\"><strong>Sujet original:</strong></td><td>{{ $('Parse LLM Response').first().json.subject }}</td></tr>\n      <tr><td style=\"padding: 4px 0;\"><strong>Langue:</strong></td><td>{{ $('Parse LLM Response').first().json.language }}</td></tr>\n    </table>\n  </div>\n  \n  <div style=\"background: white; padding: 24px; border: 1px solid #e9ecef; border-top: none;\">\n    <h3 style=\"margin: 0 0 16px 0; color: #495057; font-size: 14px; text-transform: uppercase; letter-spacing: 0.5px;\">Contenu traduit</h3>\n    <div style=\"white-space: pre-wrap; line-height: 1.7; color: #212529; font-size: 15px;\">{{ $json.output }}</div>\n  </div>\n  \n  <div style=\"background: #f8f9fa; padding: 16px 20px; border: 1px solid #e9ecef; border-top: none; border-radius: 0 0 12px 12px;\">\n    <h3 style=\"margin: 0 0 12px 0; color: #6c757d; font-size: 12px; text-transform: uppercase; letter-spacing: 0.5px;\">Message original</h3>\n    <div style=\"white-space: pre-wrap; line-height: 1.6; color: #6c757d; font-size: 13px;\">{{ $('Parse LLM Response').first().json.fullBody }}</div>\n  </div>\n</div>",
+        "options": {}
+      },
+      "id": "14e812c4-27d3-4910-b796-e6e34c73de7e",
+      "name": "Send Translation Email",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        -3056,
+        -672
+      ],
+      "notesInFlow": true,
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "YOUR_GMAIL_CREDENTIAL_ID",
+          "name": "Gmail account"
+        }
+      },
+      "notes": "Send French translation as a new email"
+    },
+    {
+      "parameters": {},
+      "id": "0d3262fc-6589-4271-aebc-08dd3d09e537",
+      "name": "No Wedding Action",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        -3376,
+        -848
+      ],
+      "notesInFlow": false
+    },
+    {
+      "parameters": {},
+      "id": "60e50af7-1947-4dee-a299-10fcbe9291c3",
+      "name": "No Translation Needed",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        -3168,
+        -384
+      ],
+      "notesInFlow": false
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "id": "is-wedding-translation",
+              "leftValue": "={{ $('Parse LLM Response').first().json.isWedding }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "af8106fa-21a9-47c6-9ba4-9f0bed594cf4",
+      "name": "Is Wedding? (Translation)",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.1,
+      "position": [
+        -2832,
+        -672
+      ],
+      "notesInFlow": true,
+      "notes": "Check if translated email is wedding-related"
+    },
+    {
+      "parameters": {
+        "operation": "addLabels",
+        "messageId": "={{ $('Parse LLM Response').first().json.messageId }}",
+        "labelIds": [
+          "YOUR_WEDDING_LABEL_ID"
+        ]
+      },
+      "id": "9cf5d759-b952-45de-9ec8-235053ea6e85",
+      "name": "Add Wedding Label (Translation)",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        -2592,
+        -768
+      ],
+      "notesInFlow": true,
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "YOUR_GMAIL_CREDENTIAL_ID",
+          "name": "Gmail account"
+        }
+      },
+      "notes": "Add Wedding label to translated emails"
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Gmail Trigger": {
+      "main": [
+        [
+          {
+            "node": "Prepare Email Data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Email Data": {
+      "main": [
+        [
+          {
+            "node": "AI Agent - Analyze Email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "OpenAI Chat Model": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "AI Agent - Analyze Email",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AI Agent - Analyze Email": {
+      "main": [
+        [
+          {
+            "node": "Parse LLM Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse LLM Response": {
+      "main": [
+        [
+          {
+            "node": "Is Wedding?",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Is Bulgarian?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is Wedding?": {
+      "main": [
+        [
+          {
+            "node": "Add Wedding Label",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "No Wedding Action",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is Bulgarian?": {
+      "main": [
+        [
+          {
+            "node": "OpenAI Translate to French",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "No Translation Needed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "OpenAI Chat Model (Translation)": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "OpenAI Translate to French",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "OpenAI Translate to French": {
+      "main": [
+        [
+          {
+            "node": "Send Translation Email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Translation Email": {
+      "main": [
+        [
+          {
+            "node": "Is Wedding? (Translation)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is Wedding? (Translation)": {
+      "main": [
+        [
+          {
+            "node": "Add Wedding Label (Translation)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "tags": []
+}
